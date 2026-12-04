@@ -81,7 +81,7 @@ Vous pouvez aussi connecter Antigravity à une instance HTTPS déployée sur Ver
 {
   "mcpServers": {
     "surftrack": {
-      "serverUrl": "https://VOTRE-SERVICE.vercel.app/mcp",
+      "serverUrl": "https://mc-psurf-lpvn.vercel.app/mcp",
       "headers": {
         "x-api-key": "VOTRE_API_KEY"
       }
@@ -142,6 +142,7 @@ Les spots sont ceux de SurfTrack (22 spots du Pays basque et des Landes). Un nom
 
 Le serveur est **stateless** (un serveur MCP + un transport par requête, réponses JSON) : il tourne tel quel en fonction serverless.
 
+- **Déploiement en production** : [https://mc-psurf-lpvn.vercel.app](https://mc-psurf-lpvn.vercel.app). Endpoint MCP pour Antigravity : `https://mc-psurf-lpvn.vercel.app/mcp`. Le endpoint de santé est `https://mc-psurf-lpvn.vercel.app/health`.
 - `api/index.js` expose l'application compilée (`dist/app.js`), `vercel.json` redirige les routes vers elle et lance `npm run build`.
 - Variables d'environnement à créer sur Vercel : `API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`.
 - **Dépôt privé** : importez-le depuis votre compte GitHub personnel (offre Hobby), ou déployez sans GitHub avec la CLI : `npm i -g vercel`, `vercel`, puis `vercel --prod`. Configurez les variables d'environnement sur Vercel avant le déploiement en production.
@@ -153,7 +154,7 @@ Le serveur est **stateless** (un serveur MCP + un transport par requête, répon
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\test.ps1 -Key "VOTRE_CLE"                              # local
-.\scripts\test.ps1 -Key "VOTRE_CLE" -Url "https://xxx.vercel.app" # Vercel
+.\scripts\test.ps1 -Key "VOTRE_CLE" -Url "https://mc-psurf-lpvn.vercel.app" # Vercel
 ```
 
 Données de démo : exécutez `supabase/demo_seed.sql` dans Supabase.

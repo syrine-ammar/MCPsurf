@@ -1,16 +1,16 @@
 {
   "name": "surf-mcp",
-  "version": "1.0.0",
-  "description": "Serveur MCP (StreamableHTTP) pour l'application de suivi de sessions de surf - Surfrider Foundation Europe",
+  "version": "1.1.0",
+  "description": "Serveur MCP (StreamableHTTP) branché sur SurfTrack (Supabase) - Surfrider Foundation Europe",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=18.17" },
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "mock": "tsx watch src/mock-api.ts",
     "build": "tsc",
-    "start": "node dist/server.js",
-    "start:mock": "node dist/mock-api.js"
+    "start": "node dist/server.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.17.0",

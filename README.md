@@ -1,351 +1,107 @@
-# surf-mcp (Serveur MCP pour le suivi de sessions de surf)
+# surf-mcp : Serveur MCP pour SurfTrack (Écume)
 
-Serveur MCP (transport **StreamableHTTP**) branché sur l'application de suivi de sessions de surf de Surfrider Foundation Europe. Une IA (Antigravity, Claude, Cursor…) peut enregistrer des sessions, les rechercher, consulter les conditions d'un spot et signaler une pollution, en langage naturel.
+Serveur MCP (transport **Streamable HTTP**) connecté à la base Supabase de l'application SurfTrack. Il permet à Antigravity  ainsi qu'à Claude et Cursor  de rechercher des sessions, consulter les conditions d'un spot, enregistrer une session et signaler une pollution en langage naturel.
+
+SurfTrack n'a pas de backend REST maison : elle parle directement à Supabase. Ce serveur MCP appelle donc l'API REST de Supabase (`/rest/v1/spots`, `/rest/v1/sessions`, `/rest/v1/users`, `/rest/v1/pollution_reports`) avec la même clé `anon` que l'application. Il utilise les vraies données du projet Supabase configuré ; il ne démarre pas de serveur de données mock.
+
 
 ## Tools
 
 | Tool | Type | Description |
 |---|---|---|
 | `log_surf_session` | écrit | Enregistre une session (`confirm: true` requis) |
-| `search_sessions` | lecture | Recherche par spot, période, pollution |
-| `get_spot_conditions` | lecture | Houle, vent, météo, qualité d'eau |
+| `search_sessions` | lecture | Recherche par spot, période, pollution (uniquement les surfeurs ayant accepté le partage) |
+| `get_spot_conditions` | lecture | Houle, vent, météo (Open-Meteo) + qualité d'eau estimée depuis les observations des 7 derniers jours |
 | `report_pollution` | écrit | Signale une pollution (`confirm: true` requis) |
 
 ## Installation
 
-```bash
-npm install
-cp .env.example .env     # puis éditez API_KEY
-```
-
-## Lancement (deux terminaux)
-
-```bash
-# Terminal 1 : API mock (port 3001, 5 spots, 10 sessions)
-npm run mock
-
-# Terminal 2 : serveur MCP (port 3000)
-npm run dev
-```
-
-Pour utiliser votre vrai backend, changez `API_BASE_URL` dans `.env` (le mock n'est alors plus nécessaire). Il doit exposer `POST /api/sessions`, `GET /api/sessions`, `GET /api/spots/:id/conditions` et `POST /api/pollution-reports`. Le serveur envoie l'identifiant du spot sous forme de slug (`la-torche`, `hossegor`…).
-
-## Exemples de prompts
-
-- « Enregistre ma session d'aujourd'hui à Hossegor de 8h à 10h, pas de pollution, un bateau de loisir. » (l'IA demandera confirmation avant d'écrire)
-- « Montre-moi les sessions à La Torche en novembre où de la pollution a été observée. »
-- « Quelles sont les conditions actuelles à Biarritz ? La qualité de l'eau est-elle bonne ? »
-- « Signale une pollution plastique à Crozon : des granulés industriels sur la plage. »
-
-## 🧪 Tests & Validation
-
-Les tests suivants ont été exécutés avec succès pour valider la sécurité et le bon fonctionnement des outils.
-
-**Prérequis** : les deux terminaux tournent (`npm run mock` et `npm run dev`). Ouvrez ensuite un **3ᵉ terminal** dans le dossier du projet. Deux options :
-
-- **PowerShell (Windows)** : section A ci-dessous (testée, captures à l'appui).
-- **Git Bash / WSL** : section B (commandes `curl`).
-
----
-
-## A. Tests avec PowerShell (Windows)
-
-### Étape 1 : coller le helper une seule fois dans le terminal 3
-
-Il envoie une requête MCP et affiche la réponse JSON. La clé doit être identique à `API_KEY` dans votre `.env`.
-
-```powershell
-$KEY = "surf-demo-2026"
-
-function Mcp($method, $params = @{}, $id = 1) {
-  $body = @{ jsonrpc = "2.0"; id = $id; method = $method; params = $params } | ConvertTo-Json -Depth 10
-  $r = Invoke-WebRequest -Uri "http://localhost:3000/mcp" -Method POST -UseBasicParsing `
-    -Headers @{ "x-api-key" = $KEY; "Accept" = "application/json, text/event-stream" } `
-    -ContentType "application/json" -Body $body
-  $text = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
-  if ($text -match "(?m)^data: (.+)$") { $text = $Matches[1] }
-  $text | ConvertFrom-Json | ConvertTo-Json -Depth 10
-}
-```
-
-Les backticks en fin de ligne sont la continuation de ligne de PowerShell : collez le bloc entier d'un coup.
-
-### 1. Tests de sécurité
-
-**Test 1.1 : sans clé API (doit échouer en 401)**
-
-```powershell
-try {
-  Invoke-WebRequest -Uri "http://localhost:3000/mcp" -Method POST -UseBasicParsing `
-    -ContentType "application/json" -Body "{}" | Out-Null
-} catch { "Code HTTP : " + $_.Exception.Response.StatusCode.value__ }
-```
-
-Attendu : `Code HTTP : 401`
-
-**Test 1.2 : bonne clé, liste des outils**
-
-```powershell
-Mcp "tools/list"
-```
-
-Attendu : JSON avec `result.tools` contenant les 4 outils (`log_surf_session`, `search_sessions`, `get_spot_conditions`, `report_pollution`).
-
-**Test 1.3 : rate limiting (blocage après 60 requêtes/minute)**
-
-```powershell
-1..65 | ForEach-Object { try { Mcp "tools/list" | Out-Null } catch { "Requête $_ : " + $_.Exception.Response.StatusCode.value__; break } }
-```
-
-Attendu : une ligne se terminant par `: 429`, avec le message `Trop de requêtes (60/min).` (code JSON-RPC `-32002`).
-
-> Attendez 1 minute avant de relancer les autres tests, le temps que la limite se réinitialise.
-
-### 2. Tests des outils
-
-**Test 2.1 : lecture, conditions d'un spot**
-
-```powershell
-Mcp "tools/call" @{ name = "get_spot_conditions"; arguments = @{ spot = "Hossegor" } }
-```
-
-Attendu : « Conditions à Hossegor : Houle : 1.8 m, période 11 s, Vent : 12 km/h, Est (offshore), Météo : Ensoleillé, 14°C, Eau : 14 °C, qualité bonne (Aucune alerte) ».
-
-**Test 2.2 : lecture, recherche de sessions avec pollution**
-
-```powershell
-Mcp "tools/call" @{ name = "search_sessions"; arguments = @{ pollutionOnly = $true } }
-```
-
-Attendu : « 5 session(s) trouvée(s) » (#2 Hossegor, #4 Biarritz, #6 La Torche, #8 Lacanau, #9 Crozon).
-
-**Test 2.3 : écriture, refus sans confirmation**
-
-```powershell
-Mcp "tools/call" @{ name = "log_surf_session"; arguments = @{
-  spot = "Hossegor"; date = "2026-12-01"; startTime = "08:00"; endTime = "10:00"
-  pollutionObserved = $false; boatsFishing = 0; boatsLeisure = 1; boatsSailing = 0
-  confirm = $false } }
-```
-
-Attendu : `isError: true` avec « Merci de confirmer l'action en repassant confirm: true. »
-
-**Test 2.4 : écriture, succès avec confirmation**
-
-```powershell
-Mcp "tools/call" @{ name = "log_surf_session"; arguments = @{
-  spot = "Hossegor"; date = "2026-12-01"; startTime = "08:00"; endTime = "10:00"
-  pollutionObserved = $false; boatsFishing = 0; boatsLeisure = 1; boatsSailing = 0
-  confirm = $true } }
-```
-
-Attendu : « Session #11 enregistrée : Hossegor, le 2026-12-01 de 08:00 à 10:00. » Vérifiable sur http://localhost:3001/api/sessions.
-
-**Test 2.5 : validation, date future (doit échouer)**
-
-```powershell
-# Date in the future
-Mcp "tools/call" @{ name = "log_surf_session"; arguments = @{
-  spot = "Hossegor"; date = "2027-01-01"; startTime = "08:00"; endTime = "10:00"
-  pollutionObserved = $false; boatsFishing = 0; boatsLeisure = 0; boatsSailing = 0; confirm = $true } }
-```
-
-Attendu : erreur `-32602` (Invalid arguments) avec « La date ne peut pas être dans le futur ».
-
-**Test 2.6 : validation, heure de fin avant l'heure de début (doit échouer)**
-
-```powershell
-Mcp "tools/call" @{ name = "log_surf_session"; arguments = @{
-  spot = "Hossegor"; date = "2026-12-01"; startTime = "10:00"; endTime = "08:00"
-  pollutionObserved = $false; boatsFishing = 0; boatsLeisure = 0; boatsSailing = 0; confirm = $true } }
-```
-
-Attendu : `isError: true` avec « L'heure de fin doit être postérieure à l'heure de début. »
-
-**Test 2.7 : validation, injection SQL (doit échouer)**
-
-```powershell
-Mcp "tools/call" @{ name = "get_spot_conditions"; arguments = @{ spot = "x'; DROP TABLE sessions;--" } }
-```
-
-Attendu : erreur `-32602` avec « Le spot contient des caractères non autorisés ».
-
-**Test 2.8 : écriture, signalement de pollution**
-
-```powershell
-Mcp "tools/call" @{ name = "report_pollution"; arguments = @{
-  spot = "Crozon"; type = "plastique"; description = "Granulés industriels sur la plage"; confirm = $true } }
-```
-
-Attendu : « Signalement #1 enregistré : pollution plastique à Crozon. »
-
-> Note : PowerShell affiche `l\u0027action` à la place de `l'action`. C'est uniquement l'échappement JSON de `ConvertTo-Json`, le serveur renvoie bien l'apostrophe.
-
----
-
-## B. Tests avec Git Bash / WSL (curl)
-
-Chargez d'abord votre clé API dans le terminal :
-
-```bash
-API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
-```
-
-### 1. Tests de sécurité (authentification & rate limiting)
-
-**Test 1.1 : sans clé API (doit échouer en 401)**
-
-```bash
-curl -i -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-```
-
-Attendu : `401 Unauthorized` avec le message « x-api-key absente ou invalide ».
-
-**Test 1.2 : mauvaise clé (doit échouer en 401)**
-
-```bash
-curl -i -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "x-api-key: wrong-key" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-```
-
-Attendu : `401 Unauthorized`.
-
-**Test 1.3 : bonne clé (doit réussir en 200)**
-
-```bash
-curl -i -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "x-api-key: $API_KEY" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-```
-
-Attendu : `200 OK` + liste des 4 outils.
-
-**Test 1.4 : rate limiting (doit bloquer après 60 requêtes)**
-
-```bash
-for i in $(seq 1 65); do
-  curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost:3000/mcp \
-    -H "Content-Type: application/json" \
-    -H "Accept: application/json, text/event-stream" \
-    -H "x-api-key: $API_KEY" \
-    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-done | sort | uniq -c
-```
-
-Attendu : principalement des `200`, puis des `429` à partir de la 61ᵉ requête.
-
-### 2. Tests des outils (fonctionnel)
-
-**Test 2.1 : lecture, conditions d'un spot**
-
-```bash
-curl -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "x-api-key: $API_KEY" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_spot_conditions","arguments":{"spot":"Hossegor"}}}'
-```
-
-**Test 2.2 : lecture, recherche de sessions (filtre pollution)**
-
-```bash
-curl -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "x-api-key: $API_KEY" \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_sessions","arguments":{"pollutionOnly":true}}}'
-```
-
-**Test 2.3 : écriture, refus sans confirmation**
-
-```bash
-curl -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "x-api-key: $API_KEY" \
-  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"log_surf_session","arguments":{"spot":"Hossegor","date":"2026-12-01","startTime":"08:00","endTime":"10:00","pollutionObserved":false,"boatsFishing":0,"boatsLeisure":1,"boatsSailing":0,"confirm":false}}}'
-```
-
-**Test 2.4 : écriture, succès avec confirmation**
-
-```bash
-curl -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "x-api-key: $API_KEY" \
-  -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"log_surf_session","arguments":{"spot":"Hossegor","date":"2026-12-01","startTime":"08:00","endTime":"10:00","pollutionObserved":false,"boatsFishing":0,"boatsLeisure":1,"boatsSailing":0,"confirm":true}}}'
-```
-
-**Test 2.5 : validation, date future (doit échouer)**
-
-```bash
-curl -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "x-api-key: $API_KEY" \
-  -d '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"log_surf_session","arguments":{"spot":"Hossegor","date":"2027-01-01","startTime":"08:00","endTime":"10:00","pollutionObserved":false,"boatsFishing":0,"boatsLeisure":0,"boatsSailing":0,"confirm":true}}}'
-```
-
-**Test 2.6 : validation, injection SQL (doit échouer)**
-
-```bash
-curl -X POST http://localhost:3000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "x-api-key: $API_KEY" \
-  -d '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_spot_conditions","arguments":{"spot":"x'\''; DROP TABLE sessions;--"}}}'
-```
-
-## 🤖 Intégration client IA : Antigravity
-
-L'IDE Antigravity supporte nativement le protocole MCP via HTTP. Pour le connecter :
-
-1. Lancez les serveurs dans deux terminaux :
-
-   ```bash
-   npm run mock   # Terminal 1
-   npm run dev    # Terminal 2
+1. **Prérequis** : Node.js 22.x et npm.
+2. **Supabase** : le projet SurfTrack doit déjà avoir exécuté son `supabase/schema.sql`. Exécutez ensuite `supabase/mcp_extra.sql` (ce dépôt) dans le SQL Editor Supabase : il crée la table `pollution_reports`. Sans elle, seul `report_pollution` échoue. Pour ajouter des sessions de démonstration, exécutez facultativement `supabase/demo_seed.sql`.
+3. **Configurer et lancer le serveur** (PowerShell) :
+
+   ```powershell
+   npm ci
+   Copy-Item .env.example .env
+   # Éditez .env et renseignez API_KEY, SUPABASE_URL et SUPABASE_ANON_KEY.
+   npm run dev
    ```
 
-2. Dans Antigravity, ouvrez le panneau **Agent** (à droite) → cliquez sur `...` → **MCP Servers** → **Manage MCP Servers**.
-3. Cliquez sur **View raw config** pour ouvrir `mcp_config.json`.
-4. Ajoutez la configuration suivante :
+   Le serveur écoute par défaut sur `http://localhost:3000`. Gardez ce terminal ouvert pendant qu'Antigravity l'utilise. `PORT` peut être défini dans `.env` pour changer le port.
+
+   Valeurs requises :
+   - `API_KEY` : une clé longue et aléatoire créée pour protéger le serveur MCP.
+   - `SUPABASE_URL` et `SUPABASE_ANON_KEY` : les valeurs `VITE_SUPABASE_URL` et `VITE_SUPABASE_ANON_KEY` du projet SurfTrack.
+   - `MCP_USER_ID` : facultatif ; UUID du compte « Assistant MCP » si vous souhaitez en choisir un. Sinon, le serveur utilise sa valeur par défaut.
+
+   Ne partagez et ne commitez jamais `.env`. N'utilisez pas la clé Supabase `service_role` : le serveur doit utiliser la clé publique `anon` et les politiques RLS du projet.
+
+Test rapide :
+
+```bash
+curl -s http://localhost:3000/mcp \
+  -H "x-api-key: VOTRE_CLE" -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Ou visuellement : `npx @modelcontextprotocol/inspector` (transport Streamable HTTP, header `x-api-key`).
+
+## Connexion à Antigravity
+
+Antigravity se connecte au serveur par HTTP. La configuration ci-dessous utilise l'instance locale démarrée avec `npm run dev`.
+
+1. Démarrez le serveur et vérifiez qu'il fonctionne à `http://localhost:3000/health` (la réponse attendue est `{"status":"ok"}`).
+2. Dans Antigravity, ouvrez **MCP Servers** → **Manage MCP Servers** → **View raw config**. Dans l'application Antigravity, vous pouvez aussi passer par **Customizations** → **Installed** → **MCP Servers**. Utilisez **Copy Config File Path** si vous avez besoin de retrouver le fichier de configuration de votre installation.
+3. Ajoutez l'entrée suivante sous `mcpServers`. Remplacez la valeur de `x-api-key` par la même valeur que `API_KEY` dans `.env`. Si le fichier contient déjà d'autres serveurs, conservez-les et ajoutez uniquement l'entrée `surftrack`.
 
    ```json
    {
      "mcpServers": {
-       "surf": {
+       "surftrack": {
          "serverUrl": "http://localhost:3000/mcp",
          "headers": {
-           "x-api-key": "votre-cle-api-ici"
+           "x-api-key": "REMPLACER_PAR_LA_VALEUR_DE_API_KEY"
          }
        }
      }
    }
    ```
 
-5. Sauvegardez, redémarrez Antigravity.
-6. Dans le panneau Agent, les 4 outils (`get_spot_conditions`, `log_surf_session`, `search_sessions`, `report_pollution`) apparaissent.
+4. Enregistrez la configuration, puis redémarrez ou reconnectez le serveur depuis la page MCP Servers d'Antigravity. Antigravity devrait alors lister `log_surf_session`, `search_sessions`, `get_spot_conditions` et `report_pollution`.
+5. Essayez un prompt de lecture, par exemple : « Quelles sont les conditions actuelles à la Côte des Basques ? » Pour enregistrer une session ou signaler une pollution, Antigravity doit envoyer `confirm: true` après vous avoir demandé confirmation.
 
-**Test d'intégration** : dans le chat Antigravity, tapez :
+Le nom du champ Antigravity pour un serveur HTTP est `serverUrl` (et non `url` dans certaines anciennes versions ou configurations d'autres clients). La clé d'accès est transmise dans l'en-tête HTTP `x-api-key`. Consultez la [documentation MCP officielle d'Antigravity](https://antigravity.google/docs/mcp) pour les détails de configuration propres à votre version.
 
-> « Quelles sont les conditions actuelles à Biarritz ? »
+### Connecter Antigravity à un déploiement
 
-L'agent appellera automatiquement l'outil `get_spot_conditions` et affichera la réponse.
+Vous pouvez aussi connecter Antigravity à une instance HTTPS déployée sur Vercel, au lieu de laisser tourner le serveur localement. Déployez et configurez d'abord le service comme indiqué dans la section [Déploiement sur Vercel](#déploiement-sur-vercel), puis utilisez son URL HTTPS dans la configuration Antigravity :
 
-## Configuration des autres clients
+```json
+{
+  "mcpServers": {
+    "surftrack": {
+      "serverUrl": "https://VOTRE-SERVICE.vercel.app/mcp",
+      "headers": {
+        "x-api-key": "VOTRE_API_KEY"
+      }
+    }
+  }
+}
+```
 
-### Claude Desktop
+La valeur `VOTRE_API_KEY` doit correspondre à la variable `API_KEY` configurée sur Vercel. Ne placez pas la clé dans un dépôt partagé. Si Antigravity reçoit une page HTML au lieu d'une réponse MCP, vérifiez l'URL et désactivez la protection Vercel Authentication pour ce déploiement ; l'accès au MCP reste protégé par `x-api-key`.
 
-`claude_desktop_config.json` ne gère nativement que les serveurs stdio. Pour un serveur HTTP avec header, passez par le pont `mcp-remote` :
+### Dépannage Antigravity
+
+- **Le serveur n'apparaît pas ou ne se connecte pas** : vérifiez que `npm run dev` tourne, que l'URL finit par `/mcp`, et que le JSON est valide. En local, le serveur et Antigravity doivent être sur la même machine.
+- **Erreur 401 / non autorisé** : la valeur `headers.x-api-key` doit être identique à `API_KEY` dans `.env` (ou dans les variables Vercel pour un déploiement).
+- **Erreur de configuration serveur** : vérifiez `API_KEY`, `SUPABASE_URL` et `SUPABASE_ANON_KEY` dans `.env`, puis redémarrez `npm run dev`.
+- **Un outil d'écriture échoue** : vérifiez que `supabase/mcp_extra.sql` a été exécuté pour `report_pollution`, ainsi que les politiques RLS et le schéma SurfTrack pour les autres opérations.
+
+## Configuration des clients
+
+**Claude Desktop** (pont `mcp-remote`, car le fichier ne gère nativement que stdio) :
 
 ```json
 {
@@ -359,45 +115,55 @@ L'agent appellera automatiquement l'outil `get_spot_conditions` et affichera la 
 }
 ```
 
-### Cursor (`~/.cursor/mcp.json`)
+**Cursor** (`~/.cursor/mcp.json`) :
 
 ```json
-{
-  "mcpServers": {
-    "surf": {
-      "url": "http://localhost:3000/mcp",
-      "headers": { "x-api-key": "VOTRE_CLE" }
-    }
-  }
-}
+{ "mcpServers": { "surf": { "url": "http://localhost:3000/mcp", "headers": { "x-api-key": "VOTRE_CLE" } } } }
 ```
 
-### Claude Code
+**Claude Code** : `claude mcp add --transport http surf http://localhost:3000/mcp --header "x-api-key: VOTRE_CLE"`
 
-```bash
-claude mcp add --transport http surf http://localhost:3000/mcp --header "x-api-key: VOTRE_CLE"
+## Exemples de prompts
+
+1. « Enregistre ma session d'aujourd'hui à La Gravière de 8h à 10h, sans pollution, deux bateaux de loisir. »
+2. « Montre-moi les sessions à Biarritz en novembre où de la pollution a été observée. »
+3. « Quelles sont les conditions actuelles à la Côte des Basques ? »
+4. « Signale des déchets de gravité 3 à Lafitenia : beaucoup de plastiques sur la plage. »
+
+Les spots sont ceux de SurfTrack (22 spots du Pays basque et des Landes). Un nom de ville qui couvre plusieurs spots (« Biarritz ») est accepté pour la recherche ; pour l'écriture, l'IA doit préciser le spot.
+
+## Données écrites
+
+- Les sessions créées par l'IA sont signées par un utilisateur « Assistant MCP » (UUID `MCP_USER_ID`, créé automatiquement), mode `manual`, `device_id = mcp-server`.
+- Les heures sont interprétées en heure de Paris et stockées en UTC.
+- Types de pollution : `dechets`, `mousse`, `couleur_eau`, `odeur`, `film_huileux`, `animaux_morts` (gravité 1 à 3), comme dans l'application.
+
+## Déploiement sur Vercel
+
+Le serveur est **stateless** (un serveur MCP + un transport par requête, réponses JSON) : il tourne tel quel en fonction serverless.
+
+- `api/index.js` expose l'application compilée (`dist/app.js`), `vercel.json` redirige les routes vers elle et lance `npm run build`.
+- Variables d'environnement à créer sur Vercel : `API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`.
+- **Dépôt privé** : importez-le depuis votre compte GitHub personnel (offre Hobby), ou déployez sans GitHub avec la CLI : `npm i -g vercel`, `vercel`, puis `vercel --prod`. Configurez les variables d'environnement sur Vercel avant le déploiement en production.
+- Si les requêtes reçoivent une page HTML Vercel au lieu de JSON : Settings → Deployment Protection → désactiver « Vercel Authentication » (l'accès reste protégé par `x-api-key`).
+- Le rate limiting est en mémoire, donc par instance serverless (approximatif). Pour un quota strict : Redis (Upstash).
+
+## Tests automatiques (PowerShell)
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\test.ps1 -Key "VOTRE_CLE"                              # local
+.\scripts\test.ps1 -Key "VOTRE_CLE" -Url "https://xxx.vercel.app" # Vercel
 ```
 
-## Déploiement (Railway / Render)
-
-1. Poussez le dépôt sur GitHub.
-2. **Render** : New → Web Service. Build : `npm install && npm run build`. Start : `npm start`. Health check : `/health`.
-   **Railway** : New Project → Deploy from GitHub (mêmes commandes build/start).
-3. Variables d'environnement :
-   - `API_KEY` : clé longue et aléatoire (ex. `openssl rand -hex 32`)
-   - `API_BASE_URL` : URL de votre vrai backend, ou d'un second service déployé avec `npm run start:mock`
-   - `PORT` est fourni par l'hébergeur.
-4. URL MCP finale : `https://votre-service.onrender.com/mcp`. Utilisez-la dans les configs ci-dessus, en HTTPS.
-
-> Note : sur l'offre gratuite de Render, le service se met en veille ; la première requête peut être lente.
+Données de démo : exécutez `supabase/demo_seed.sql` dans Supabase.
 
 ## Sécurité
 
-- **Authentification** : header `x-api-key` vérifié à chaque requête `/mcp` (comparaison en temps constant), clé lue dans `process.env.API_KEY`. Réponse 401 sinon. Le serveur refuse de démarrer sans clé.
-- **Validation Zod** : date au format valide et non future, `endTime` > `startTime`, `spot` non vide, 50 caractères max, jeu de caractères restreint ; textes libres limités en longueur avec rejet des caractères d'injection (`< > { } \ $ ` ; | &`, `--`, commentaires SQL).
-- **Confirmation obligatoire** : `log_surf_session` et `report_pollution` refusent d'agir sans `confirm: true` (« Merci de confirmer l'action en repassant confirm: true. »).
+- **Authentification** : `x-api-key` vérifiée à chaque requête `/mcp` (comparaison en temps constant), clé dans `process.env.API_KEY`, 401 sinon.
+- **Validation Zod** : date valide et non future, fin > début, spot non vide (≤ 50 caractères, jeu de caractères restreint), énumérations strictes, textes libres limités avec rejet des caractères d'injection.
+- **Confirmation obligatoire** : `log_surf_session` et `report_pollution` refusent sans `confirm: true`.
 - **Descriptions de tools** : courtes, factuelles, en français, sans instruction cachée.
-- **Rate limiting** : 60 requêtes/minute par clé API (429 + `Retry-After`).
-- **Autres** : mode stateless (pas de session à détourner), corps JSON limité à 100 Ko, timeout de 8 s vers l'API, `x-powered-by` désactivé, erreurs internes non détaillées au client.
-
-**Pour aller plus loin** : HTTPS obligatoire en production (fourni par Railway/Render), rotation de la clé, une clé par utilisateur, authentification entre le serveur MCP et le backend, rate limiting persistant (Redis) si plusieurs instances.
+- **Rate limiting** : 60 requêtes/minute par clé.
+- **Vie privée** : la recherche n'expose que les sessions dont l'utilisateur a accepté le partage (`consent_share`) et jamais d'identifiant utilisateur.
+- **Limite connue** : le serveur utilise la clé publique `anon`, comme l'application (cf. README de SurfTrack, section Sécurité). En production : authentifier les appareils et restreindre les politiques RLS.
